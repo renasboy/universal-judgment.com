@@ -1,0 +1,23 @@
+[Unit]
+Description=Universal Judgment Django application
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+User=judgment
+Group=judgment
+WorkingDirectory=/srv/universal-judgment/src
+EnvironmentFile=/etc/universal-judgment.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/srv/universal-judgment/.venv/bin/gunicorn board.wsgi:application --bind 127.0.0.1:8000 --workers 2 --forwarded-allow-ips=127.0.0.1 --no-control-socket
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

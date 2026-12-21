@@ -20,6 +20,15 @@ class Command(BaseCommand):
                 text = (
                     report.review.body if report.review else report.subject.description
                 )
+                if report.review:
+                    text = (
+                        text,
+                        list(
+                            report.review.responses.exclude(body="").values_list(
+                                "pk", "body"
+                            )
+                        ),
+                    )
                 self.stdout.write(f"{report.pk} {report.subject.name!r} {text!r}")
             return
         report = reports.filter(pk=hide if hide is not None else dismiss).first()

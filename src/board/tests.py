@@ -145,3 +145,71 @@ class ImportTests(TestCase):
             call_command(*args, apply=True)
             self.assertEqual(Review.objects.get().updated.year, 2015)
             self.assertEqual(Review.objects.get().score, 1)
+
+
+class ReputationTests(TestCase):
+    def setUp(self):
+        self.target = Subject.objects.create(name="Ada", kind="person")
+        self.url = f"/api/subjects/{self.target.pk}"
+
+    def post(self, action, **data):
+        return self.client.post(
+            self.url, dict(action=action, **data), content_type="application/json"
+        ).json()
+
+    def test_quality_history(self):
+        self.post("vote", score=1, qualities={"honesty": 5, "respect": 1})
+        self.client = Client()
+        result = self.post("vote", score=-1, qualities={"honesty": 3})
+        self.assertEqual(result["rating"], 2)
+        self.assertEqual(result["averages"], {"honesty": 3, "respect": 0})
+        self.assertEqual([x["net"] for x in result["history"]], [0, 1])
+        self.assertEqual(self.post("remove")["rating"], 2)
+
+    def test_thread(self):
+        rid = self.post("vote", score=1, body="Review")["mine"]["id"]
+        self.client = Client()
+        self.post("react", review=rid, value=1)
+        self.post("reply", review=rid, body="Thanks")
+        row = self.post("react", review=rid, value=-1)["reviews"][0]
+        self.assertEqual((row["likes"], row["dislikes"]), (0, 1))
+        self.assertEqual(row["replies"][0]["body"], "Thanks")
+
+    def test_consent(self):
+        data = dict(personal=True, photo=True, name="My Name", kind="person")
+
+        def create():
+            return self.client.post(
+                "/api/subjects", data, content_type="application/json"
+            )
+
+        self.assertEqual(create().status_code, 400)
+        user = Account.objects.create(
+            identity="instagram:tester", avatar="https://example.test/a"
+        )
+        session = self.client.session
+        session["account"] = user.pk
+        session.save()
+        self.assertEqual(create().status_code, 201)
+        self.assertIsNone(self.post("vote", score=1, body="test")["mine"]["author"])
+        result = self.post("vote", score=1, body="test", signed=True)
+        self.assertEqual(result["mine"]["author"]["photo"], user.avatar)
+        self.client.post("/api/unpublish")
+        self.assertIsNone(self.client.get(self.url).json()["mine"]["author"])
+
+    def test_discovery(self):
+        self.post("vote", score=1)
+        Subject.objects.create(name="Ciao", kind="other", audience="it")
+
+        def names(mode, lang):
+            return [
+                s["name"]
+                for s in self.client.get(
+                    "/api/board", dict(mode=mode, lang=lang)
+                ).json()["items"]
+            ]
+
+        self.assertEqual(names("popular", "en")[0], "Ada")
+        self.assertEqual(names("recommended", "it")[0], "Ciao")
+        self.assertNotIn("Ciao", names("recommended", "en"))
+        self.assertContains(self.client.get("/sitemap.xml"), "/profile/")

@@ -13,6 +13,11 @@ class Account(models.Model):
 
 class Subject(models.Model):
     name = models.CharField(max_length=90)
+    member = models.OneToOneField(
+        Account, on_delete=models.SET_NULL, null=True, related_name="profile"
+    )
+    show_avatar = models.BooleanField(default=False)
+    audience = models.CharField(max_length=2, default="ww")
     italian = models.CharField(max_length=90, blank=True)
     kind = models.CharField(max_length=12)
     description = models.CharField(max_length=300, blank=True)
@@ -35,6 +40,7 @@ class Review(models.Model):
     score = models.SmallIntegerField()
     body = models.CharField(max_length=800, blank=True)
     qualities = models.JSONField(default=dict)
+    signed = models.BooleanField(default=False)
     updated = models.DateTimeField(auto_now=True)
     hidden = models.BooleanField(default=False)
 
@@ -52,3 +58,28 @@ class Report(models.Model):
     review = models.ForeignKey(Review, on_delete=models.CASCADE, null=True)
     reporter = models.ForeignKey(Account, on_delete=models.CASCADE)
     created = models.DateTimeField(auto_now_add=True)
+
+
+class Response(models.Model):
+    review = models.ForeignKey(
+        Review, on_delete=models.CASCADE, related_name="responses"
+    )
+    account = models.ForeignKey(Account, on_delete=models.CASCADE)
+    body = models.CharField(max_length=400, blank=True)
+    reaction = models.SmallIntegerField(default=0)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["review", "account"], name="single_response"
+            )
+        ]
+
+
+class Verdict(models.Model):
+    subject = models.ForeignKey(
+        Subject, on_delete=models.CASCADE, related_name="history"
+    )
+    created = models.DateTimeField(auto_now_add=True)
+    net = models.IntegerField()

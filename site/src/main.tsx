@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  Moon,
+  Sun,
   Search,
   Plus,
   Globe,
@@ -14,7 +16,6 @@ import {
   Share2,
   Flag,
   X,
-  Star,
   WifiOff,
   ArrowRight,
   UserRound,
@@ -29,6 +30,8 @@ import { Hand } from "./Art";
 import { icons } from "./icons";
 
 type Subject = {
+  path: string;
+  photo: string;
   id: number;
   name: string;
   italian: string;
@@ -40,6 +43,12 @@ type Subject = {
   net: number;
 };
 type Review = {
+  reaction: number;
+  likes: number;
+  dislikes: number;
+  replies: { body: string; mine: boolean; updated: string }[];
+  signed: boolean;
+  author: Pick<Subject, "name" | "path" | "photo"> | null;
   id: number;
   score: number;
   body: string;
@@ -47,11 +56,17 @@ type Review = {
   updated: string;
 };
 type Detail = Subject & {
+  history: { net: number; created: string }[];
+  rating: number | null;
+  detailed: number;
+  averages: Record<string, number>;
   saved: boolean;
   mine: Review | null;
   reviews: Review[];
 };
 type Board = {
+  updates: { score: number; updated: string }[];
+  me: Subject | null;
   csrf: string;
   provider: string;
   providers: string[];
@@ -62,7 +77,11 @@ type Board = {
   neutral: Subject[];
 };
 const route = () =>
-  /^#[0-9]{1,15}$/.test(location.hash) ? Number(location.hash.slice(1)) : 0;
+  location.pathname.startsWith("/profile/")
+    ? Number(location.pathname.split("/")[2])
+    : /^#[0-9]{1,15}$/.test(location.hash)
+      ? Number(location.hash.slice(1))
+      : 0;
 async function api<T>(url: string, csrf?: string, body?: object): Promise<T> {
   const res = await fetch(
     "/api/" + url,
@@ -86,6 +105,13 @@ function App() {
   );
   const t = (en: string, italian: string) => (it ? italian : en);
   const lang = t("en", "it");
+  const [signed, setSigned] = useState(false);
+  const [dark, setDark] = useState(localStorage.theme === "dark");
+  useEffect(() => {
+    document.documentElement.dataset.theme = localStorage.theme = dark
+      ? "dark"
+      : "light";
+  }, [dark]);
   const [mode, setMode] = useState("rank"),
     [kind, setKind] = useState(""),
     [period, setPeriod] = useState(""),
@@ -116,6 +142,11 @@ function App() {
     other: t("Other", "Altro"),
   };
   const qualities: Record<string, string> = {
+    appearance: t("Appearance", "Aspetto"),
+    intelligence: t("Intelligence", "Intelligenza"),
+    honesty: t("Honesty", "Onestà"),
+    professionalism: t("Professionalism", "Professionalità"),
+    sensitivity: t("Sensitivity", "Sensibilità"),
     quality: t("Quality", "Qualità"),
     trust: t("Reliability", "Affidabilità"),
     value: t("Value", "Convenienza"),
@@ -126,6 +157,8 @@ function App() {
     rank: t("Rankings", "Classifiche"),
     latest: t("Latest", "Recenti"),
     saved: t("Saved", "Salvati"),
+    popular: t("Most judged", "Più giudicati"),
+    recommended: t("Recommended", "Consigliati"),
   };
   const add = t("Add subject", "Aggiungi"),
     login = t("Sign in", "Accedi"),
@@ -149,6 +182,7 @@ function App() {
         api<Board>(
           "board?" +
             new URLSearchParams({
+              lang,
               mode,
               period,
               kind,
@@ -171,13 +205,18 @@ function App() {
       current = false;
       clearTimeout(timer);
     };
-  }, [mode, period, kind, q, limit, refresh]);
+  }, [mode, period, kind, q, limit, refresh, lang]);
   useEffect(() => {
     const onHash = () => setId(route());
+    window.addEventListener("popstate", onHash);
     window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+    return () => {
+      window.removeEventListener("popstate", onHash);
+      window.removeEventListener("hashchange", onHash);
+    };
   }, []);
   function loadDraft(s: Detail) {
+    setSigned(!!s.mine?.signed);
     setScore(s.mine?.score || 0);
     setStars(s.mine?.qualities || {});
     setBody(s.mine?.body || "");
@@ -211,6 +250,14 @@ function App() {
       dialog.current?.scrollTo(0, 0);
     } else dialog.current?.close();
   }, [modal]);
+  function openSubject(s: { path: string; id: number }) {
+    history.pushState(null, "", s.path);
+    setId(s.id);
+  }
+  useEffect(() => {
+    document.title =
+      item && id ? title(item) + " · Universal Judgment" : "Universal Judgment";
+  }, [item, id, it]);
   function close() {
     if (busy) return;
     history.replaceState(null, "", "/");
@@ -230,16 +277,34 @@ function App() {
     setBusy(true);
     setNote("");
     try {
+      if (action === "unpublish") {
+        if (
+          confirm(
+            t(
+              "Hide your public profile and remove your name from reviews?",
+              "Nascondere il profilo e rimuovere la firma dalle recensioni?",
+            ),
+          )
+        ) {
+          await api("unpublish", board.csrf, {});
+          location.assign("/");
+        }
+        return;
+      }
       if (action === "logout") {
         await api("logout", board.csrf, {});
         location.assign("/");
         return;
       }
       if (action === "create") {
-        const data = await api<{ id: number }>("subjects", board.csrf, extra);
+        const data = await api<{ id: number; path: string }>(
+          "subjects",
+          board.csrf,
+          extra,
+        );
         navigate("rank");
         setSide("neutral");
-        location.hash = String(data.id);
+        openSubject(data);
       } else {
         const data = await api<Detail>("subjects/" + id, board.csrf, {
           action,
@@ -252,7 +317,12 @@ function App() {
           loadDraft(data);
           setNote(
             action === "vote"
-              ? t("Judgment saved!", "Giudizio salvato!")
+              ? t("Judgment saved!", "Giudizio salvato!") +
+                  " · " +
+                  t("Net score", "Punteggio") +
+                  " " +
+                  (data.net > 0 ? "+" : "") +
+                  data.net
               : t("Judgment removed", "Giudizio rimosso"),
           );
         }
@@ -289,7 +359,67 @@ function App() {
   function avatar(s: Subject) {
     return (
       <span className={"avatar " + s.icon}>
-        {s.icon === "wifi" ? (
+        <svg
+          className="badge"
+          viewBox="0 0 48 22"
+          role="img"
+          aria-label={
+            s.net > 0 ? good : s.net < 0 ? bad : t("Purgatory", "Purgatorio")
+          }
+        >
+          {s.net > 0 ? (
+            <g transform="rotate(-11 24 11)">
+              <ellipse
+                cx="24"
+                cy="10"
+                rx="14"
+                ry="4.5"
+                stroke="#996113"
+                strokeWidth="5.5"
+                fill="none"
+              />
+              <ellipse
+                cx="24"
+                cy="10"
+                rx="14"
+                ry="4.5"
+                stroke="#ffda76"
+                strokeWidth="3"
+                fill="none"
+              />
+            </g>
+          ) : s.net < 0 ? (
+            <path
+              fill="#f46272"
+              stroke="#952e48"
+              strokeWidth="1.7"
+              strokeLinejoin="round"
+              d="M5 21 Q0 16 3 3 Q7 12 16 12 Z M43 21 Q48 16 45 3 Q41 12 32 12 Z"
+            />
+          ) : (
+            <g transform="rotate(13 24 12)">
+              <circle cx="24" cy="11" r="10" fill="#7464cd" />
+              <text
+                x="24"
+                y="17"
+                textAnchor="middle"
+                fill="white"
+                fontSize="16"
+                fontWeight="900"
+              >
+                ?
+              </text>
+            </g>
+          )}
+        </svg>
+        {s.photo ? (
+          <img
+            className="portrait"
+            src={s.photo}
+            alt=""
+            referrerPolicy="no-referrer"
+          />
+        ) : s.icon === "wifi" ? (
           <WifiOff />
         ) : icons[s.icon] ? (
           <img src={icons[s.icon]} alt="" />
@@ -304,8 +434,8 @@ function App() {
       {label}
     </option>
   ));
-  const good = t("The good", "Il meglio"),
-    bad = t("The bad", "Il peggio");
+  const good = t("Heaven", "Paradiso"),
+    bad = t("Hell", "Inferno");
   function list(rows: Subject[], side: string) {
     const ranked = ["good", "bad"].includes(side);
     return (
@@ -317,7 +447,7 @@ function App() {
               ? good
               : side === "bad"
                 ? bad
-                : t("Undecided", "In bilico")}
+                : t("Purgatory", "Purgatorio")}
             <small>{t("Net score", "Punteggio")}</small>
           </h3>
         )}
@@ -333,7 +463,17 @@ function App() {
           </p>
         )}
         {rows.slice(0, limit).map((s, i) => (
-          <a href={"#" + s.id} key={s.id} className="row">
+          <a
+            href={s.path}
+            onClick={(e) => {
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                e.preventDefault();
+                openSubject(s);
+              }
+            }}
+            key={s.id}
+            className="row"
+          >
             {ranked && <b className="rank">{String(i + 1).padStart(2, "0")}</b>}
             {avatar(s)}
             <span className="name">
@@ -391,6 +531,17 @@ function App() {
             })}
           </nav>
           <button
+            className="theme"
+            onClick={() => setDark(!dark)}
+            aria-label={
+              dark
+                ? t("Light theme", "Tema chiaro")
+                : t("Dark theme", "Tema scuro")
+            }
+          >
+            {dark ? <Sun size={18} /> : <Moon size={18} />}
+          </button>
+          <button
             className="language"
             aria-label={t("Switch to Italian", "Passa a inglese")}
             onClick={() => setIt(!it)}
@@ -412,7 +563,9 @@ function App() {
         <div className="wrap">
           <Hand />
           <div className="intro">
-            <h1>{t("Judge anything.", "Giudica tutto.")}</h1>
+            <h1>
+              {t("Judge", "Giudica")} <em>{t("anything.", "tutto.")}</em>
+            </h1>
             <p>
               {t(
                 "Vote it up or down. See where it ranks.",
@@ -465,7 +618,7 @@ function App() {
                 ? t("World rankings", "Classifiche mondiali")
                 : mode === "latest"
                   ? t("Recently judged", "Giudicati di recente")
-                  : modes.saved}
+                  : modes[mode]}
           </h2>
           <label>
             <Layers />
@@ -494,11 +647,27 @@ function App() {
             </select>
             <ChevronDown />
           </label>
-          <button className="yellow" onClick={() => setModal("add")}>
+          <button className="primary" onClick={() => setModal("add")}>
             <Plus size={19} />
             {add}
           </button>
         </div>
+        {!q && mode !== "saved" && mode !== "latest" && (
+          <div className="discovery">
+            {["rank", "popular", "recommended"].map((k) => (
+              <button
+                key={k}
+                aria-pressed={mode === k}
+                onClick={() => {
+                  setMode(k);
+                  setLimit(5);
+                }}
+              >
+                {k === "rank" ? t("By verdict", "Per verdetto") : modes[k]}
+              </button>
+            ))}
+          </div>
+        )}
         {failed ? (
           <button onClick={reload}>{error}</button>
         ) : !board ? (
@@ -508,7 +677,7 @@ function App() {
         ) : (
           <div className={"columns show-" + side}>
             <div className="jump">
-              {[good, bad, t("Undecided", "In bilico")].map((label, i) => {
+              {[good, bad, t("Purgatory", "Purgatorio")].map((label, i) => {
                 const key = ["good", "bad", "neutral"][i];
                 return (
                   <button
@@ -553,6 +722,51 @@ function App() {
             {!guest ? (
               <>
                 <p>{board.provider}</p>
+                {board.me ? (
+                  <>
+                    <h4>{t("My reputation", "La mia reputazione")}</h4>
+                    <a className="row" href={board.me.path}>
+                      {avatar(board.me)}
+                      {title(board.me)} ·{" "}
+                      {board.me.net > 0
+                        ? good
+                        : board.me.net < 0
+                          ? bad
+                          : t("Purgatory", "Purgatorio")}{" "}
+                      ({board.me.net}) <ChevronRight />
+                    </a>
+                    <p>
+                      {board.me.up} ↑ · {board.me.down} ↓
+                    </p>
+                    <h4>
+                      {t(
+                        "Recent votes on my profile",
+                        "Voti recenti sul mio profilo",
+                      )}
+                    </h4>
+                    {board.updates.length
+                      ? board.updates.map((u, i) => (
+                          <p key={i}>
+                            {u.score > 0 ? "↑" : "↓"}{" "}
+                            {new Date(u.updated).toLocaleString(lang)}
+                          </p>
+                        ))
+                      : t("No votes yet", "Nessun voto")}
+                    <button className="more" onClick={() => act("unpublish")}>
+                      {t("Unpublish profile", "Nascondi profilo")}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    className="primary"
+                    onClick={() => setModal("personal")}
+                  >
+                    {t(
+                      "Create my public profile",
+                      "Crea il mio profilo pubblico",
+                    )}
+                  </button>
+                )}
                 <button className="solid" onClick={() => act("logout")}>
                   {t("Sign out", "Esci")}
                 </button>
@@ -594,14 +808,23 @@ function App() {
             )}
           </>
         )}
-        {modal === "add" && (
+        {(modal === "add" || modal === "personal") && (
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              act("create", Object.fromEntries(new FormData(e.currentTarget)));
+              const values = Object.fromEntries(new FormData(e.currentTarget));
+              act("create", {
+                ...values,
+                personal: modal === "personal",
+                photo: values.photo === "on",
+              });
             }}
           >
-            <h2 id="heading">{add}</h2>
+            <h2 id="heading">
+              {modal === "personal"
+                ? t("My public profile", "Il mio profilo pubblico")
+                : add}
+            </h2>
             <p>
               {t(
                 "Use public information only. Leave out private details and minors.",
@@ -618,18 +841,39 @@ function App() {
                 defaultValue={q}
               />
             </label>
+            {modal === "personal" ? (
+              <>
+                <input type="hidden" name="kind" value="person" />
+                <label className="check">
+                  <input type="checkbox" name="photo" />
+                  {t(
+                    "Show my social avatar publicly",
+                    "Mostra il mio avatar pubblicamente",
+                  )}
+                </label>
+              </>
+            ) : (
+              <label>
+                {t("Category", "Categoria")}
+                <select name="kind" required defaultValue={kind}>
+                  <option value="">{t("Select", "Seleziona")}</option>
+                  {options}
+                </select>
+              </label>
+            )}
             <label>
-              {t("Category", "Categoria")}
-              <select name="kind" required defaultValue={kind}>
-                <option value="">{t("Select", "Seleziona")}</option>
-                {options}
+              {t("Recommend to", "Consiglia a")}
+              <select name="audience">
+                <option value="ww">{t("Everyone", "Tutti")}</option>
+                <option value="it">Italiano</option>
+                <option value="en">English</option>
               </select>
             </label>
             <label>
               {t("Description (optional)", "Descrizione (facoltativa)")}
               <textarea name="description" maxLength={300} />
             </label>
-            <button className="yellow" disabled={busy || !board}>
+            <button className="primary" disabled={busy || !board}>
               {add}
               <ArrowRight size={18} />
             </button>
@@ -666,6 +910,49 @@ function App() {
                   {report}
                 </button>
               </div>
+              <div className="reputation">
+                <strong>
+                  {item.net > 0
+                    ? good
+                    : item.net < 0
+                      ? bad
+                      : t("Purgatory", "Purgatorio")}{" "}
+                  · {item.net > 0 ? "+" : ""}
+                  {item.net}
+                </strong>
+                {item.rating !== null && (
+                  <>
+                    <p>
+                      {t("Detailed score", "Voto dettagliato")}{" "}
+                      <b>{fmt(item.rating)} / 4</b> · {item.detailed}{" "}
+                      {t("ratings", "valutazioni")}
+                    </p>
+                    {Object.entries(item.averages).map(([k, v]) => (
+                      <div className="metric" key={k}>
+                        <span>{qualities[k]}</span>
+                        <meter min={0} max={4} value={v} />
+                        <b>{fmt(v)}</b>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+              {item.history.length > 0 && (
+                <details className="history">
+                  <summary>
+                    {t("Score history", "Cronologia punteggio")}
+                  </summary>
+                  {item.history.map((h, i) => (
+                    <p key={i}>
+                      {new Date(h.created).toLocaleString(lang)} ·{" "}
+                      <b>
+                        {h.net > 0 ? "+" : ""}
+                        {h.net}
+                      </b>
+                    </p>
+                  ))}
+                </details>
+              )}
               <h4>{t("Your judgment", "Il tuo giudizio")}</h4>
               <div className="votes">
                 {[ThumbsUp, ThumbsDown].map((Icon, i) => (
@@ -692,9 +979,25 @@ function App() {
                 )}
               />
               <details>
-                <summary>{t("Rate qualities", "Valuta le qualità")}</summary>
+                <summary>
+                  {t("Rate qualities", "Valuta le qualità")} · 0–4
+                </summary>
+                <p>
+                  {t(
+                    "Select a score again to clear it.",
+                    "Seleziona di nuovo il voto per rimuoverlo.",
+                  )}
+                </p>
                 {(item.kind === "person"
-                  ? ["respect", "trust"]
+                  ? [
+                      "appearance",
+                      "intelligence",
+                      "honesty",
+                      "professionalism",
+                      "sensitivity",
+                      "respect",
+                      "trust",
+                    ]
                   : item.kind === "business"
                     ? ["quality", "service", "value"]
                     : ["quality", "value"]
@@ -704,7 +1007,8 @@ function App() {
                     {[1, 2, 3, 4, 5].map((v) => (
                       <button
                         key={v}
-                        aria-label={qualities[k] + " " + v}
+                        aria-pressed={stars[k] === v}
+                        aria-label={qualities[k] + " " + (v - 1)}
                         onClick={() => {
                           const next = { ...stars };
                           if (next[k] === v) delete next[k];
@@ -712,16 +1016,31 @@ function App() {
                           setStars(next);
                         }}
                       >
-                        <Star fill={stars[k] >= v ? "#ffc232" : "none"} />
+                        {v - 1}
                       </button>
                     ))}
                   </div>
                 ))}
               </details>
+              {board?.me && (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={signed}
+                    onChange={(e) => setSigned(e.target.checked)}
+                  />
+                  {t(
+                    "Sign with my public profile",
+                    "Firma con il mio profilo pubblico",
+                  )}
+                </label>
+              )}
               <button
-                className="yellow"
+                className="primary"
                 disabled={!score || busy || !board}
-                onClick={() => act("vote", { score, body, qualities: stars })}
+                onClick={() =>
+                  act("vote", { score, body, signed, qualities: stars })
+                }
               >
                 {item.mine
                   ? t("Update judgment", "Aggiorna giudizio")
@@ -743,6 +1062,18 @@ function App() {
                   >
                     <Flag size={16} />
                   </button>
+                  {r.author && (
+                    <a className="by" href={r.author.path}>
+                      {r.author.photo && (
+                        <img
+                          src={r.author.photo}
+                          referrerPolicy="no-referrer"
+                          alt=""
+                        />
+                      )}
+                      {r.author.name}
+                    </a>
+                  )}
                   {r.score > 0 ? (
                     <ThumbsUp size={18} />
                   ) : (
@@ -752,9 +1083,72 @@ function App() {
                   <p>{r.body}</p>
                   {Object.entries(r.qualities).map(([k, v]) => (
                     <small key={k}>
-                      {qualities[k]} {v}/5{" "}
+                      {qualities[k]} {v - 1}/4{" "}
                     </small>
                   ))}
+                  <div className="thread">
+                    <button
+                      aria-pressed={r.reaction === 1}
+                      aria-label={t("Helpful", "Utile")}
+                      onClick={() =>
+                        act("react", {
+                          review: r.id,
+                          value: r.reaction === 1 ? 0 : 1,
+                        })
+                      }
+                    >
+                      <ThumbsUp size={15} />
+                      {r.likes}
+                    </button>
+                    <button
+                      aria-pressed={r.reaction === -1}
+                      aria-label={t("Unhelpful", "Non utile")}
+                      onClick={() =>
+                        act("react", {
+                          review: r.id,
+                          value: r.reaction === -1 ? 0 : -1,
+                        })
+                      }
+                    >
+                      <ThumbsDown size={15} />
+                      {r.dislikes}
+                    </button>
+                    <details>
+                      <summary>
+                        {t("Reply", "Rispondi")} ({r.replies.length})
+                      </summary>
+                      {r.replies.map((x, i) => (
+                        <p key={i}>
+                          {x.mine && <b>{t("You", "Tu")} · </b>}
+                          {x.body}
+                        </p>
+                      ))}
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          act("reply", {
+                            review: r.id,
+                            body: new FormData(e.currentTarget).get("reply"),
+                          });
+                        }}
+                      >
+                        <textarea
+                          name="reply"
+                          maxLength={400}
+                          placeholder={t(
+                            "One public reply per review",
+                            "Una risposta pubblica per recensione",
+                          )}
+                          defaultValue={
+                            r.replies.find((x) => x.mine)?.body || ""
+                          }
+                        />
+                        <button disabled={busy}>
+                          {t("Save reply", "Salva risposta")}
+                        </button>
+                      </form>
+                    </details>
+                  </div>
                 </article>
               ))}
             </>

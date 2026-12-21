@@ -121,7 +121,11 @@ class Command(BaseCommand):
         )
         for name, it, kind, icon, up, down, body in DATA:
             subject = Subject.objects.create(
-                name=name, italian=it, kind=kind, icon=icon
+                name=name,
+                italian=it,
+                kind=kind,
+                icon=icon,
+                audience="it" if icon in ("pizza", "coffee", "brush") else "ww",
             )
             Review.objects.bulk_create(
                 [
@@ -129,6 +133,9 @@ class Command(BaseCommand):
                         subject=subject,
                         account=users[i],
                         score=1 if i < up else -1,
+                        qualities={"intelligence": 5, "professionalism": 4}
+                        if kind == "person" and i < 5
+                        else {},
                         body=body if i == (0 if up >= down else up) else "",
                     )
                     for i in range(up + down)
